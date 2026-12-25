@@ -57,8 +57,10 @@
 
 ## Not done
 
-- [ ] **Repo not created** — first job: create `DAWGZ55/spacegame` on GitHub, first
-      commit = these three docs (in `claude-handoff/`).
+- [x] **Repo created** — `pixenetwork/spacegame` (public), first commit
+      `1376927` (handoff docs + `game/index.html`). Branch `claude-handoff`
+      → **PR #1** (README): https://github.com/pixenetwork/spacegame/pull/1.
+      Owner DAWGZ55; transfers to DAWGZ55 when his token lands.
 - [ ] **REA pass on Raft not run** — no `BRIEF.md` yet (see Undecided #1).
 - [x] **Code exists** — `game/index.html` prototype (see above). Engine decision
       deferred: HTML5 Canvas for the prototype; Godot 4 later if the loop proves fun.
