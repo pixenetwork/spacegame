@@ -12,7 +12,7 @@ http://127.0.0.1:5173
 
 ## Docs
 
-`claude-handoff/` — `CONCEPT.md` (direction + loop), `PROGRESS.md`
+`magnitude/` — `CONCEPT.md` (direction + loop), `PROGRESS.md`
 (status), `PROTOTYPE_PLAN.md` (step-by-step build order).
 REA evidence lives in `rea-out/` on the owner's PC.
 

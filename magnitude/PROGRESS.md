@@ -1,8 +1,8 @@
 # spacegame — Progress
 
-> Updated by Magnitude, 2026-12-24 (round 3). This file tracks what is known, what
+> Updated by Magnitude, 2026-12-25 (round 3). This file tracks what is known, what
 > is not, and what happens next. REA is installed and wired into me; the REA pass
-> on Raft comes next; everything else follows from it.
+> on Raft is done and the brief is written; the playable prototype is live.
 
 ---
 
@@ -54,6 +54,10 @@
       oxygen weakens thrust. `H` hibernates (day+1, +25 O2, −5 hull), `R` restarts.
 - [x] Verified: `node --check` passes; served at **http://127.0.0.1:5173**
       (python `py -m http.server 5173`), opened in the default browser.
+- [x] **Weather timer added (2026-12-25):** Calm → Current → Storm cycle every
+      ~14 s — current push ×0.4 / ×1 / ×1.8, and storms spawn a fresh asteroid
+      every ~2.2 s at a random edge. Weather phase + countdown shown in the HUD.
+      (BRIEF: weather timer + current pushes the player.)
 
 ## Not done
 
