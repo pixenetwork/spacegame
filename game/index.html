@@ -95,6 +95,7 @@ keys = {}; addEventListener("keydown", e => {
 addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
 addEventListener("blur", () => keys = {});
 let menuOpen = false;
+let weather = { phase: "current", t: 0, spawnT: 2.2 }; // calm -> current -> storm (BRIEF: weather timer)
 function toggleMenu() { menuOpen = !menuOpen; menuEl.style.display = menuOpen ? "block" : "none"; drawMenu(); }
 function costOk(c) { return Object.entries(c).every(([k, v]) => ship.res[k] >= v); }
 function pay(c) { Object.entries(c).forEach(([k, v]) => ship.res[k] -= v); }
@@ -142,6 +143,13 @@ function drawMenu() {
 
 function step(dt) {
   const ACC = 230 * thrustMult();
+  // Weather timer: calm -> current -> storm -> calm, every ~14 s.
+  weather.t += dt;
+  if (weather.t >= 14) {
+    weather.t = 0;
+    weather.phase = weather.phase === "calm" ? "current" : weather.phase === "current" ? "storm" : "calm";
+  }
+  const pushMul = weather.phase === "calm" ? 0.4 : weather.phase === "current" ? 1 : 1.8;
   if (!ship.dead && (keys["w"] || keys["arrowup"])) { ship.vx += Math.cos(ship.a) * ACC * dt; ship.vy += Math.sin(ship.a) * ACC * dt; ship.thrusting = true; }
   else ship.thrusting = false;
   if (!ship.dead && (keys["s"] || keys["arrowdown"])) { ship.vx -= Math.cos(ship.a) * ACC * 0.6 * dt; ship.vy -= Math.sin(ship.a) * ACC * 0.6 * dt; }
@@ -149,7 +157,7 @@ function step(dt) {
   if (keys["d"] || keys["arrowright"]) ship.a += 3.1 * dt;
 
   // The current: pushes the ship and everything loose (Raft's waterDriftSpeed).
-  const cur = ship.sail ? 1.5 : 1;
+  const cur = (ship.sail ? 1.5 : 1) * pushMul; // sail + weather set the push
   if (!ship.anchored) { ship.vx += 18 * cur * dt; ship.vy += 6 * cur * dt; }
   if (ship.anchored) { ship.vx *= Math.exp(-2.2 * dt); ship.vy *= Math.exp(-2.2 * dt); } // anchor holds
   else { ship.vx *= Math.exp(-0.22 * dt); ship.vy *= Math.exp(-0.22 * dt); } // coast, brake gently
@@ -163,6 +171,18 @@ function step(dt) {
 
   if (!ship.dead) ship.oxygen -= 100 / 90 * dt; // life support: 100 oxygen lasts ~90 s
   if (ship.drone) ship.hull = Math.min(ship.maxHull, ship.hull + 1.5 * dt);
+
+  // Storms bring fresh asteroids in from the edge.
+  weather.spawnT -= dt;
+  if (weather.phase === "storm" && weather.spawnT <= 0) {
+    weather.spawnT = 2.2;
+    const edge = (Math.random() * 4) | 0;
+    const r = rnd(12, 22);
+    if (edge === 0) rocks.push({ x: rnd(0, W), y: -r, r });
+    else if (edge === 1) rocks.push({ x: rnd(0, W), y: H + r, r });
+    else if (edge === 2) rocks.push({ x: -r, y: rnd(0, H), r });
+    else rocks.push({ x: W + r, y: rnd(0, H), r });
+  }
 
   for (const p of pickups) { p.x += 11 * cur * dt; p.y += 4 * cur * dt; p.ph += dt * 2.4;
     if (p.x < 20) p.x = W - 20; if (p.y < 20) p.y = H - 20; }
@@ -263,11 +283,11 @@ function frame(now) {
   if (ship.invuln > 0 && !ship.dead) { ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.beginPath(); ctx.arc(ship.x, ship.y, 20, 0, TAU); ctx.stroke(); }
 
   hud.innerHTML =
-    `<div><b>DAY ${ship.day}</b> &nbsp;<span style="color:#7d93b8">current →</span></div>
+    `<div><b>DAY ${ship.day}</b> &nbsp;<span style="color:#7d93b8">WEATHER: ${weather.phase.toUpperCase()} (${Math.max(0, 14 - weather.t).toFixed(0)}s)</span></div>
      <div style="margin-top:6px">OXYGEN <span class="bar"><span class="fill" id="o2fill" style="display:block;width:${ship.oxygen}%"></span></span> ${Math.ceil(ship.oxygen)}</div>
      <div style="margin-top:4px">HULL &nbsp;&nbsp;<span class="bar"><span class="fill" id="hullfill" style="display:block;width:${ship.hull / ship.maxHull * 100}%"></span></span> ${Math.round(ship.hull)}/${ship.maxHull}</div>
      <div style="margin-top:8px">have: ${ship.res.Scrap} Scrap · ${ship.res.Weave} Weave · ${ship.res.Timber} Timber</div>
-     <div style="margin-top:6px;color:#7d93b8">WASD thrust · A/D turn · <b>B</b> build · <b>H</b> hibernate (day+1, +25 O2, −5 hull) · <b>R</b> restart</div>`;
+     <div style="margin-top:6px;color:#7d93b8">WASD thrust · A/D turn · <b>B</b> build · <b>H</b> hibernate (day+1, +25 O2, −5 hull) · <b>R</b> restart � weather cycles calm > current > storm every ~14 s</div>`;
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
