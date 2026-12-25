@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>spacegame — drift · collect · build · survive</title>
+<style>
+  html, body { margin:0; padding:0; background:#05070f; overflow:hidden; height:100%; }
+  #game { display:block; width:100vw; height:100vh; }
+  #hud {
+    position:fixed; top:12px; left:14px; color:#cfe3ff; font:14px/1.35 Consolas, monospace;
+    text-shadow:0 1px 3px #000; pointer-events:none; user-select:none;
+  }
+  #hud .bar { width:190px; height:10px; background:#1b2436; border:1px solid #3d4f74; }
+  #hud .fill { height:100%; }
+  #o2fill { background:#37d6ff; } #hullfill { background:#7dff8a; }
+  #hud b { color:#fff; }
+  #menu {
+    position:fixed; left:50%; top:46%; transform:translate(-50%,-50%);
+    background:rgba(8,14,28,.94); border:1px solid #3d4f74; color:#dbeafe;
+    font:15px/1.6 Consolas, monospace; padding:16px 20px; display:none;
+  }
+  #menu h3 { margin:0 0 6px; color:#fff; letter-spacing:.12em; }
+  #menu .k { color:#ffd166; font-weight:bold; }
+  #menu .dim { color:#7d93b8; }
+  #over {
+    position:fixed; inset:0; display:none; place-items:center; background:rgba(3,6,14,.72);
+    color:#eaf2ff; font:16px/1.7 Consolas, monospace; text-align:center;
+  }
+  #over .big { font-size:30px; letter-spacing:.14em; }
+  #over kbd { color:#ffd166; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud"></div>
+<div id="menu"></div>
+<div id="over"></div>
+<script>
+"use strict";
+const cv = document.getElementById("game"), ctx = cv.getContext("2d");
+const hud = document.getElementById("hud"), menuEl = document.getElementById("menu"),
+      overEl = document.getElementById("over");
+let W, H; const resize = () => { W = cv.width = innerWidth; H = cv.height = innerHeight; };
+addEventListener("resize", resize); resize();
+
+const TAU = Math.PI * 2, rnd = (a, b) => a + Math.random() * (b - a);
+const starfield = Array.from({length: 220}, () => ({x: Math.random(), y: Math.random(), r: rnd(.4, 1.5), tw: rnd(0, TAU)}));
+const dust = Array.from({length: 46}, () => ({x: Math.random(), y: Math.random(), s: rnd(1, 2.6)}));
+
+const RES = ["Scrap", "Weave", "Timber"];
+const BUILDS = [
+  {key: 1, name: "Hull Plating",    cost: {Scrap: 10},              note: "+25 max hull (and +25 now)"},
+  {key: 2, name: "Engine",          cost: {Scrap: 12},              note: "+30% thrust (stacks)"},
+  {key: 3, name: "Collector Array", cost: {Weave: 6, Timber: 4},    note: "auto-collect pickups nearby"},
+  {key: 4, name: "Repair Drone",    cost: {Weave: 8, Scrap: 4},     note: "slowly repairs hull"},
+  {key: 5, name: "Drift Sail",      cost: {Weave: 4},               note: "the current pushes you 1.5x faster"},
+  {key: 6, name: "Anchor",          cost: {Timber: 5},              note: "hold position against the current (toggle)"},
+];
+
+let ship, pickups, rocks, state, keys, lastT;
+function resetRun() {
+  ship = { x: W/2, y: H/2, vx: 0, vy: 0, a: -Math.PI/2, r: 13,
+           oxygen: 100, maxHull: 100, hull: 100, day: 1,
+           res: {Scrap: 0, Weave: 0, Timber: 0},
+           plating: 0, engineLvl: 0, collector: false, drone: false,
+           sail: false, anchored: false, anchorBought: false,
+           invuln: 0, hibeCd: 0, dead: false, thrusting: false };
+  pickups = []; rocks = [];
+  for (let i = 0; i < 26; i++) spawnPickup(true);
+  for (let i = 0; i < 14; i++) {
+    const x = rnd(50, W-50), y = rnd(60, H-60);
+    if (Math.hypot(x - ship.x, y - ship.y) < 110) { rocks[i] = {x: W-60, y: 60, r: rnd(12, 22)}; continue; }
+    rocks.push({x, y, r: rnd(12, 22)});
+  }
+  state = "play"; lastT = performance.now();
+}
+function spawnPickup(anywhere) {
+  const t = Math.random() < 0.16 ? "O2" : RES[(Math.random() * 3) | 0];
+  let x, y;
+  do { x = rnd(24, W-24); y = rnd(24, H-24); } while (!anywhere && Math.hypot(x - ship.x, y - ship.y) < 130);
+  pickups.push({type: t, x, y, r: t === "O2" ? 9 : 8, ph: rnd(0, TAU)});
+}
+resetRun();
+keys = {}; addEventListener("keydown", e => {
+  keys[e.key.toLowerCase()] = true;
+  if (e.key === "b" || e.key === "B") toggleMenu();
+  if (e.key === "h" || e.key === "H") hibernate();
+  if (e.key === "r" || e.key === "R") { if (ship.dead) restart(); }
+  if (menuOpen) {
+    const n = parseInt(e.key);
+    if (n >= 1 && n <= 6) buy(n);
+  }
+});
+addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+addEventListener("blur", () => keys = {});
+let menuOpen = false;
+function toggleMenu() { menuOpen = !menuOpen; menuEl.style.display = menuOpen ? "block" : "none"; drawMenu(); }
+function costOk(c) { return Object.entries(c).every(([k, v]) => ship.res[k] >= v); }
+function pay(c) { Object.entries(c).forEach(([k, v]) => ship.res[k] -= v); }
+function buy(n) {
+  const b = BUILDS[n-1]; if (!b) return;
+  if (n === 6) { // Anchor: buy once, then free toggle
+    if (!ship.anchorBought) { if (!costOk(b.cost)) return; pay(b.cost); ship.anchorBought = true; }
+    ship.anchored = !ship.anchored; drawMenu(); return;
+  }
+  if (!costOk(b.cost)) { drawMenu(); return; }
+  pay(b.cost);
+  if (n === 1) { ship.maxHull += 25; ship.hull = Math.min(ship.maxHull, ship.hull + 25); ship.plating++; }
+  if (n === 2) ship.engineLvl++;
+  if (n === 3) ship.collector = true;
+  if (n === 4) ship.drone = true;
+  if (n === 5) ship.sail = true;
+  drawMenu();
+}
+function hibernate() {
+  if (ship.dead || ship.hibeCd > 0) return;
+  ship.day++; ship.oxygen = Math.min(100, ship.oxygen + 25);
+  ship.hull = Math.max(1, ship.hull - 5); ship.hibeCd = 3;
+}
+function restart() {
+  ship.oxygen = 100; ship.hull = ship.maxHull; ship.dead = false;
+  ship.vx = ship.vy = 0; ship.invuln = 0; ship.hibeCd = 0; overEl.style.display = "none";
+}
+function thrustMult() {
+  let m = 1 + 0.3 * ship.engineLvl;
+  if (ship.oxygen < 30) m *= 0.6; // well-being: low oxygen weakens thrust
+  return m;
+}
+function drawMenu() {
+  menuEl.innerHTML = "<h3>BUILD — press B to close</h3>" + BUILDS.map(b => {
+    const owned = (b.name === "Engine" && ship.engineLvl) ? ` <span class="dim">(lvl ${ship.engineLvl})</span>`
+                : (b.name === "Hull Plating" && ship.plating) ? ` <span class="dim">(x${ship.plating})</span>`
+                : (b.name === "Collector Array" && ship.collector) ? ' <span class="dim">(built)</span>'
+                : (b.name === "Repair Drone" && ship.drone) ? ' <span class="dim">(built)</span>'
+                : (b.name === "Drift Sail" && ship.sail) ? ' <span class="dim">(set)</span>'
+                : (b.name === "Anchor" && ship.anchored) ? ' <span class="dim">(anchored)</span>' : "";
+    const cost = Object.entries(b.cost).map(([k, v]) => `${v} ${k}`).join(" + ");
+    return `<div><span class="k">[${b.key}]</span> ${b.name}${owned} <span class="dim">— ${cost}</span></div>`;
+  }).join("") + `<div class="dim" style="margin-top:8px">have: ${RES.map(r => ship.res[r] + " " + r).join(" · ")}</div>`;
+}
+
+function step(dt) {
+  const ACC = 230 * thrustMult();
+  if (!ship.dead && (keys["w"] || keys["arrowup"])) { ship.vx += Math.cos(ship.a) * ACC * dt; ship.vy += Math.sin(ship.a) * ACC * dt; ship.thrusting = true; }
+  else ship.thrusting = false;
+  if (!ship.dead && (keys["s"] || keys["arrowdown"])) { ship.vx -= Math.cos(ship.a) * ACC * 0.6 * dt; ship.vy -= Math.sin(ship.a) * ACC * 0.6 * dt; }
+  if (keys["a"] || keys["arrowleft"]) ship.a -= 3.1 * dt;
+  if (keys["d"] || keys["arrowright"]) ship.a += 3.1 * dt;
+
+  // The current: pushes the ship and everything loose (Raft's waterDriftSpeed).
+  const cur = ship.sail ? 1.5 : 1;
+  if (!ship.anchored) { ship.vx += 18 * cur * dt; ship.vy += 6 * cur * dt; }
+  if (ship.anchored) { ship.vx *= Math.exp(-2.2 * dt); ship.vy *= Math.exp(-2.2 * dt); } // anchor holds
+  else { ship.vx *= Math.exp(-0.22 * dt); ship.vy *= Math.exp(-0.22 * dt); } // coast, brake gently
+
+  ship.x += ship.vx * dt; ship.y += ship.vy * dt;
+  ship.x = Math.max(ship.r, Math.min(W - ship.r, ship.x));
+  ship.y = Math.max(ship.r, Math.min(H - ship.r, ship.y));
+
+  ship.invuln = Math.max(0, ship.invuln - dt);
+  ship.hibeCd = Math.max(0, ship.hibeCd - dt);
+
+  if (!ship.dead) ship.oxygen -= 100 / 90 * dt; // life support: 100 oxygen lasts ~90 s
+  if (ship.drone) ship.hull = Math.min(ship.maxHull, ship.hull + 1.5 * dt);
+
+  for (const p of pickups) { p.x += 11 * cur * dt; p.y += 4 * cur * dt; p.ph += dt * 2.4;
+    if (p.x < 20) p.x = W - 20; if (p.y < 20) p.y = H - 20; }
+  for (const r of rocks) { r.x += 5 * cur * dt; r.y += 2 * cur * dt;
+    if (r.x > W + r.r) r.x = -r.r; if (r.y > H + r.r) r.y = -r.r; }
+
+  if (ship.oxygen <= 0) { ship.oxygen = 0; ship.dead = true; }
+  if (ship.hull <= 0) { ship.hull = 0; ship.dead = true; }
+  if (ship.dead) {
+    overEl.style.display = "grid";
+    overEl.innerHTML = `<div><div class="big">DRIFT ENDED</div>
+      day ${ship.day} &nbsp;·&nbsp; ${ship.res.Scrap} scrap &nbsp;·&nbsp; hull ${Math.round(ship.hull)} / ${ship.maxHull}<br><br>
+      press <kbd>R</kbd> to drift again</div>`;
+  }
+
+  // Collect: touch a pickup, or Collector Array radius.
+  const reach = ship.collector ? 150 : ship.r + 10;
+  for (let i = pickups.length - 1; i >= 0; i--) {
+    const p = pickups[i];
+    if (Math.hypot(p.x - ship.x, p.y - ship.y) < reach) {
+      if (p.type === "O2") ship.oxygen = Math.min(100, ship.oxygen + 30);
+      else ship.res[p.type]++;
+      pickups.splice(i, 1); spawnPickup(false);
+    }
+  }
+  for (const r of rocks) {
+    if (ship.invuln <= 0 && Math.hypot(r.x - ship.x, r.y - ship.y) < r.r + ship.r - 3) {
+      ship.hull -= 8; ship.invuln = 1;
+      ship.vx += (ship.x - r.x) * 1.4; ship.vy += (ship.y - r.y) * 1.4;
+    }
+  }
+  if (menuOpen) drawMenu();
+}
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  step(dt);
+
+  ctx.fillStyle = "#05070f"; ctx.fillRect(0, 0, W, H);
+  for (const s of starfield) {
+    ctx.globalAlpha = 0.5 + 0.5 * Math.sin(now / 1400 + s.tw);
+    ctx.fillStyle = "#dfe9ff"; ctx.fillRect(s.x * W, s.y * H, s.r, s.r);
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#22314f";
+  for (const d of dust) ctx.fillRect(d.x * W, d.y * H, d.s, d.s * 0.4);
+
+  for (const r of rocks) {
+    ctx.fillStyle = "#5a6a86"; ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, TAU); ctx.fill();
+    ctx.fillStyle = "#3d4f74"; ctx.beginPath(); ctx.arc(r.x - r.r*.3, r.y - r.r*.3, r.r*.55, 0, TAU); ctx.fill();
+  }
+  for (const p of pickups) {
+    const bob = Math.sin(p.ph) * 2;
+    if (p.type === "Scrap") { ctx.fillStyle = "#ffb340"; ctx.save(); ctx.translate(p.x, p.y + bob); ctx.rotate(Math.PI/4); ctx.fillRect(-6, -6, 12, 12); ctx.restore(); }
+    else if (p.type === "Weave") { ctx.strokeStyle = "#5fd68a"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(p.x-6, p.y+bob); ctx.lineTo(p.x+6, p.y+bob); ctx.moveTo(p.x, p.y+bob-6); ctx.lineTo(p.x, p.y+bob+6); ctx.stroke(); }
+    else if (p.type === "Timber") { ctx.fillStyle = "#c98a4b"; ctx.fillRect(p.x-5, p.y-5+bob, 10, 10); }
+    else { ctx.strokeStyle = "#37d6ff"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(p.x, p.y+bob, 7, 0, TAU); ctx.stroke();
+           ctx.fillStyle = "#bff3ff"; ctx.font = "bold 11px Consolas"; ctx.textAlign = "center"; ctx.fillText("+", p.x, p.y+bob+4); }
+  }
+
+  // Ship
+  ctx.save(); ctx.translate(ship.x, ship.y); ctx.rotate(ship.a + Math.PI/2);
+  if (ship.thrusting && !ship.dead) {
+    ctx.fillStyle = "#ffd166"; ctx.beginPath();
+    ctx.moveTo(-4, 10); ctx.lineTo(0, 10 + 10 + Math.random() * 5); ctx.lineTo(4, 10); ctx.closePath(); ctx.fill();
+  }
+  ctx.fillStyle = "#eaf2ff"; ctx.beginPath();
+  ctx.moveTo(0, -14); ctx.lineTo(10, 10); ctx.lineTo(0, 5); ctx.lineTo(-10, 10); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = ship.anchored ? "#ffd166" : "#37d6ff";
+  ctx.beginPath(); ctx.arc(0, -6, 3, 0, TAU); ctx.fill();
+  ctx.restore();
+  for (let i = 0; i < ship.plating; i++) {
+    ctx.strokeStyle = "rgba(125,223,138,.55)"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(ship.x, ship.y, 18 + i * 4, 0, TAU); ctx.stroke();
+  }
+  if (ship.collector) {
+    ctx.strokeStyle = "rgba(95,214,138,.7)"; ctx.lineWidth = 1.5;
+    for (let i = 0; i < 3; i++) {
+      const a = now / 900 + i * TAU / 3;
+      ctx.beginPath(); ctx.moveTo(ship.x, ship.y);
+      ctx.lineTo(ship.x + Math.cos(a) * 26, ship.y + Math.sin(a) * 26); ctx.stroke();
+    }
+  }
+  if (ship.drone) {
+    const a = -now / 1300;
+    ctx.fillStyle = "#7dff8a"; ctx.beginPath();
+    ctx.arc(ship.x + Math.cos(a) * 30, ship.y + Math.sin(a) * 30, 3.5, 0, TAU); ctx.fill();
+  }
+  if (ship.anchored) {
+    ctx.strokeStyle = "#ffd166"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(ship.x, ship.y + 12); ctx.lineTo(ship.x, ship.y + 30); ctx.stroke();
+    ctx.fillStyle = "#ffd166"; ctx.beginPath(); ctx.arc(ship.x, ship.y + 32, 4, 0, TAU); ctx.fill();
+  }
+  if (ship.sail) {
+    ctx.fillStyle = "rgba(95,214,138,.5)";
+    ctx.beginPath(); ctx.arc(ship.x + 18 * (ship.sail ? 1 : 0), ship.y - 18, 9, 0, TAU); ctx.fill();
+  }
+  if (ship.invuln > 0 && !ship.dead) { ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.beginPath(); ctx.arc(ship.x, ship.y, 20, 0, TAU); ctx.stroke(); }
+
+  hud.innerHTML =
+    `<div><b>DAY ${ship.day}</b> &nbsp;<span style="color:#7d93b8">current →</span></div>
+     <div style="margin-top:6px">OXYGEN <span class="bar"><span class="fill" id="o2fill" style="display:block;width:${ship.oxygen}%"></span></span> ${Math.ceil(ship.oxygen)}</div>
+     <div style="margin-top:4px">HULL &nbsp;&nbsp;<span class="bar"><span class="fill" id="hullfill" style="display:block;width:${ship.hull / ship.maxHull * 100}%"></span></span> ${Math.round(ship.hull)}/${ship.maxHull}</div>
+     <div style="margin-top:8px">have: ${ship.res.Scrap} Scrap · ${ship.res.Weave} Weave · ${ship.res.Timber} Timber</div>
+     <div style="margin-top:6px;color:#7d93b8">WASD thrust · A/D turn · <b>B</b> build · <b>H</b> hibernate (day+1, +25 O2, −5 hull) · <b>R</b> restart</div>`;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
